@@ -113,6 +113,15 @@ SCHEMA = (
     "CREATE INDEX IF NOT EXISTS deposit_expiry ON deposits(status,expires_at,id)",
     "CREATE INDEX IF NOT EXISTS sweep_age ON objects(sweep_state,added_at,digest)",
     """
+    CREATE TABLE IF NOT EXISTS relocation_deliveries(
+        migration TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        needed_at INTEGER NOT NULL,
+        PRIMARY KEY(migration,digest)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS relocation_by_digest ON relocation_deliveries(digest,migration)",
+    """
     CREATE TABLE IF NOT EXISTS events(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         collection TEXT REFERENCES collections(name),
@@ -125,6 +134,18 @@ SCHEMA = (
     "CREATE INDEX IF NOT EXISTS events_by_collection ON events(collection,id)",
 )
 
+SCHEMA_V2 = (
+    """
+    CREATE TABLE IF NOT EXISTS relocation_deliveries(
+        migration TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        needed_at INTEGER NOT NULL,
+        PRIMARY KEY(migration,digest)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS relocation_by_digest ON relocation_deliveries(digest,migration)",
+)
+
 
 class Database:
     def __init__(self, path: Path, clock: Callable[[], int] | None = None):
@@ -133,12 +154,15 @@ class Database:
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.transaction() as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1):
+            if version not in (0, 1, 2):
                 raise RuntimeError(f"Unsupported vault catalog version {version}")
             if version == 0:
                 for statement in SCHEMA:
                     connection.execute(statement)
-                connection.execute("PRAGMA user_version=1")
+            if version in (0, 1):
+                for statement in SCHEMA_V2:
+                    connection.execute(statement)
+                connection.execute("PRAGMA user_version=2")
 
     def now(self) -> int:
         return self.clock()

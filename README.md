@@ -35,3 +35,24 @@ python -m compileall -q strata
 - `/operations/audit` 检查目录中的版本链、保留、清单和收据关系。介质字节另由扫描验证。`/events` 可查库级事件或按馆藏过滤。
 
 大文件取回时，服务在同一次目录事务中核验并准备响应，完成后释放写锁并送出数据。准备过程会占用本机暂存空间。业务繁忙时客户端可在收到临时繁忙响应后按原令牌重试。
+
+## 迁建到更大的本地卷
+
+迁建把目录内容复制到独立目标目录，复制期间旧库照常接收、发布、退役和回收。流程可暂停续跑，进度记录在目标目录的 `relocation.sqlite3` 中：
+
+```bash
+python -m strata.relocation start --source vault-data --target vault-new
+python -m strata.relocation sync --source vault-data --target vault-new   # 可重复、可用 --max-objects/--max-bytes 限批；中断后重跑继续
+python -m strata.relocation status --source vault-data --target vault-new # 已校验字节、未交付变更、是否可停写切换
+python -m strata.relocation verify --source vault-data --target vault-new # 复核目的端已记为就绪的对象
+python -m strata.relocation check --source vault-data --target vault-new  # 只读交接校验
+# 停止旧库写入之后：
+python -m strata.relocation cutover --source vault-data --target vault-new
+# 放弃迁建：python -m strata.relocation abort --source vault-data --target vault-new
+```
+
+- 已发布的版本编号、清单摘要、保留期限、固定引用、退役记录和事件原样镜像；仍有效的接收会话连同已收分片一起迁移，可在新库续传。交接校验逐表核对，目标目录被改动过会拒绝切换。
+- 每个对象在目的端通过摘要校验后才在日志中记为就绪；只做过容量或清扫计划的对象不会作为可用档案复制进目录，清扫计划本身会延续到新库回收。
+- 迁建确认前，旧库不会回收仍需补交的对象（`forecast` 的 `relocation_reserved` 可见这部分字节）；确认后旧库回收恢复正常。
+- `cutover` 在短暂的停写窗口内只做目录核对并补齐迁建期间的增量对象，不重读全部字节。交接完成前目标目录不能启动正常服务；`abort` 之后目标目录应整体废弃。
+- 目的端已记为就绪的对象若复核发现损坏，交接会被阻塞；用 `sync` 重新交付或用 `verify` 重新确认后可继续。

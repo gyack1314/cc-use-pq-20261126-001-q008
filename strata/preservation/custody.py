@@ -12,13 +12,17 @@ from strata.runtime.media import Media, sync_directory
 from strata.transfer.deposits import collection_row
 from strata.transfer.manifest import integer, reference_id, sha256
 
-UNREFERENCED = """
+UNREFERENCED_CORE = """
     NOT EXISTS (
         SELECT 1 FROM revision_parts p JOIN revisions r
         ON p.collection=r.collection AND p.number=r.number
         WHERE p.digest=o.digest AND r.retired_at IS NULL
     )
     AND NOT EXISTS (SELECT 1 FROM received_parts p WHERE p.digest=o.digest)
+"""
+
+UNREFERENCED = UNREFERENCED_CORE + """
+    AND NOT EXISTS (SELECT 1 FROM relocation_deliveries d WHERE d.digest=o.digest)
 """
 
 
@@ -102,8 +106,14 @@ class Custody:
             reclaimable = connection.execute(
                 "SELECT COUNT(*) AS count, COALESCE(SUM(size),0) AS bytes FROM (" + query + ")",
             ).fetchone()
+            reserved = connection.execute(
+                "SELECT COUNT(*) AS count,COALESCE(SUM(size),0) AS bytes FROM objects o WHERE "
+                + UNREFERENCED_CORE +
+                " AND EXISTS (SELECT 1 FROM relocation_deliveries d WHERE d.digest=o.digest)",
+            ).fetchone()
             items = connection.execute(query + " ORDER BY added_at,digest LIMIT ?", (limit,)).fetchall()
-            return {**dict(totals), "unreferenced": dict(reclaimable), "examples": [dict(row) for row in items]}
+            return {**dict(totals), "unreferenced": dict(reclaimable),
+                    "relocation_reserved": dict(reserved), "examples": [dict(row) for row in items]}
 
     def mark(self, limit: int) -> list[str]:
         integer(limit, 1, 200, "mark limit")
